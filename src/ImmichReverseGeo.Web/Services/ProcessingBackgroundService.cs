@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Cronos;
 using ImmichReverseGeo.Core.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -40,7 +39,7 @@ public class ProcessingBackgroundService(
                 continue;
             }
 
-            var next = GetNextOccurrence(schedule.Cron);
+            var next = SettingsValidation.NextRun(schedule.Cron, DateTime.UtcNow);
             if (next is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
@@ -48,7 +47,7 @@ public class ProcessingBackgroundService(
             }
 
             state.AppendLog($"Next run scheduled at {next.Value:u}");
-            var stillCurrent = await ScheduledRunWaiter.WaitUntilCurrentAsync(
+            var deadlineReached = await ScheduledRunWaiter.WaitUntilDueAsync(
                 next.Value,
                 async () =>
                 {
@@ -57,12 +56,12 @@ public class ProcessingBackgroundService(
                 },
                 TimeProvider.System,
                 stoppingToken);
-            if (!stillCurrent)
+            if (!deadlineReached)
             {
                 continue;
             }
 
-            if (await TryAdmitScheduledRunAsync(schedule.Cron, stoppingToken))
+            if (await TryAdmitScheduledRunAsync(next.Value, stoppingToken))
             {
                 try { await RunOnceAsync(_runCts!.Token); }
                 finally { _runLock.Release(); }
@@ -70,11 +69,11 @@ public class ProcessingBackgroundService(
         }
     }
 
-    private async Task<bool> TryAdmitScheduledRunAsync(string cron, CancellationToken stoppingToken)
+    private async Task<bool> TryAdmitScheduledRunAsync(DateTime dueUtc, CancellationToken stoppingToken)
     {
         try
         {
-            return await config.TryAdmitScheduledRunAsync(cron, () =>
+            return await config.TryAdmitScheduledRunAsync(dueUtc, () =>
             {
                 if (!_runLock.Wait(0, stoppingToken))
                 {
@@ -337,16 +336,6 @@ public class ProcessingBackgroundService(
             state.IncrementError($"Asset {asset.Id} [{step}]: {ex.Message}");
             return true;
         }
-    }
-
-    private static DateTime? GetNextOccurrence(string cron)
-    {
-        try
-        {
-            var expr = CronExpression.Parse(cron, CronFormat.Standard);
-            return expr.GetNextOccurrence(DateTime.UtcNow, TimeZoneInfo.Utc);
-        }
-        catch { return null; }
     }
 
     private sealed class ProcessingResolutionProgress(ProcessingState state) : IAdministrativeAreaResolutionProgress

@@ -78,14 +78,16 @@ public class ConfigService(ILogger<ConfigService> logger, string? configDir = nu
 
     /// <summary>Checks and admits a scheduled run in the same critical section used by Settings saves.</summary>
     public async Task<bool> TryAdmitScheduledRunAsync(
-        string expectedCron, Func<bool> tryAdmit, CancellationToken ct = default)
+        DateTime dueUtc, Func<bool> tryAdmit, CancellationToken ct = default)
     {
         await _fileLock.WaitAsync(ct);
         try
         {
             var schedule = (await ReadConfigAsync()).Schedule;
             ct.ThrowIfCancellationRequested();
-            return schedule.Enabled && schedule.Cron == expectedCron && tryAdmit();
+            return schedule.Enabled
+                && SettingsValidation.NextRun(schedule.Cron, dueUtc, inclusive: true) == dueUtc
+                && tryAdmit();
         }
         finally
         {

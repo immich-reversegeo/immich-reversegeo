@@ -108,6 +108,47 @@ public class OvertureCacheReleaseTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ManualDownloadFailure_OnlyOrdinaryCallersWithValidRetainedCacheCanProceed(bool validRetainedCache)
+    {
+        using var releaseExport = new ManualResetEventSlim();
+        var exportStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var service = new TestService
+        {
+            ExportFailure = "invalid",
+            BeforeExport = () =>
+            {
+                exportStarted.SetResult();
+                Assert.IsTrue(releaseExport.Wait(TimeSpan.FromSeconds(10)));
+            }
+        };
+        service.Seed("ARE", OldRelease, validRetainedCache ? OvertureDivisionCacheService.CacheFormatVersion : "0");
+        var refresh = service.RefreshDataAsync("ARE");
+        try
+        {
+            await exportStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var (ordinary, result) = service.GetOrStartDownload("ARE");
+            Assert.AreEqual(OvertureDivisionEnsureResult.AwaitedExistingDownload, result);
+            releaseExport.Set();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => refresh);
+            if (validRetainedCache)
+            {
+                await ordinary;
+                Assert.AreEqual(OldRelease, service.StoredRelease("ARE"));
+            }
+            else
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ordinary);
+            }
+        }
+        finally
+        {
+            releaseExport.Set();
+        }
+    }
+
+    [TestMethod]
     public async Task ProcessingScope_PinsReleaseUntilThePassFinishes()
     {
         using var service = new TestService { Latest = OldRelease };
@@ -183,6 +224,7 @@ public class OvertureCacheReleaseTests
         public string Latest = NewRelease;
         public bool CatalogFails;
         public string? ExportFailure;
+        public Action? BeforeExport;
         public int Checks;
         public ConcurrentBag<string> Exported = [];
         protected override DateTimeOffset UtcNow => Now;
@@ -217,6 +259,7 @@ public class OvertureCacheReleaseTests
 
         protected override long ExportOvertureDivisions(string tmpPath, string alpha2, string iso3, string release, CancellationToken ct)
         {
+            BeforeExport?.Invoke();
             Exported.Add(release);
             if (ExportFailure == "invalid")
             {

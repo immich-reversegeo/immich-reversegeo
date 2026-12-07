@@ -173,11 +173,12 @@ public class ConfigServiceTests
     {
         var service = new ConfigService(NullLogger<ConfigService>.Instance, _tempDir);
         const string oldCron = "0 * * * *";
+        var deadline = new DateTime(2026, 1, 5, 2, 0, 0, DateTimeKind.Utc);
         await service.SaveConfigAsync(new AppConfig { Schedule = new ScheduleConfig { Enabled = true, Cron = oldCron } });
         Task<bool>? admission = null;
         await service.UpdateConfigAsync(latest =>
         {
-            admission = service.TryAdmitScheduledRunAsync(oldCron, () =>
+            admission = service.TryAdmitScheduledRunAsync(deadline, () =>
             {
                 Assert.Fail("An outdated schedule must not admit a run.");
                 return true;
@@ -195,11 +196,12 @@ public class ConfigServiceTests
     {
         var service = new ConfigService(NullLogger<ConfigService>.Instance, _tempDir);
         const string cron = "0 * * * *";
+        var deadline = new DateTime(2026, 1, 5, 2, 0, 0, DateTimeKind.Utc);
         await service.SaveConfigAsync(new AppConfig { Schedule = new ScheduleConfig { Enabled = true, Cron = cron } });
         var pending = false;
         Task? save = null;
 
-        var admitted = await service.TryAdmitScheduledRunAsync(cron, () =>
+        var admitted = await service.TryAdmitScheduledRunAsync(deadline, () =>
         {
             save = service.UpdateConfigAsync(latest =>
             {

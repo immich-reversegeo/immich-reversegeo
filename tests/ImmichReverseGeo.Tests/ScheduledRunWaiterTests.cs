@@ -1,5 +1,7 @@
 using System.Threading.Channels;
 using Cronos;
+using ImmichReverseGeo.Core.Models;
+using Microsoft.Extensions.Logging.Abstractions;
 using ImmichReverseGeo.Web.Services;
 
 namespace ImmichReverseGeo.Tests;
@@ -12,7 +14,7 @@ public class ScheduledRunWaiterTests
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
         var stillCurrent = true;
-        var wait = ScheduledRunWaiter.WaitUntilCurrentAsync(
+        var wait = ScheduledRunWaiter.WaitUntilDueAsync(
             clock.GetUtcNow().AddHours(1), () => Task.FromResult(stillCurrent), clock, CancellationToken.None);
         var timer = await clock.NextTimerAsync();
         Assert.AreEqual(TimeSpan.FromMinutes(1), timer.DueTime);
@@ -25,17 +27,46 @@ public class ScheduledRunWaiterTests
     }
 
     [TestMethod]
-    public async Task ScheduleChangedAtDeadline_DoesNotStartRun()
+    [DataRow(true, "0 2 * * 1", true)]
+    [DataRow(true, "15 2 * * 1", false)]
+    [DataRow(false, "0 2 * * 1", false)]
+    public async Task ScheduleChangedAtDeadline_AdmitsOnlyWhenTheUpdatedScheduleIncludesIt(
+        bool enabled, string updatedCron, bool expectedAdmission)
     {
-        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
-        var wait = ScheduledRunWaiter.WaitUntilCurrentAsync(
-            clock.GetUtcNow().AddSeconds(30), () => Task.FromResult(false), clock, CancellationToken.None);
-        var timer = await clock.NextTimerAsync();
-        Assert.AreEqual(TimeSpan.FromSeconds(30), timer.DueTime);
-        clock.Advance(timer.DueTime);
-        timer.Fire();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 5, 1, 59, 30, TimeSpan.Zero));
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var service = new ConfigService(NullLogger<ConfigService>.Instance, root.FullName);
+            const string originalCron = "0 2 * * *";
+            await service.SaveConfigAsync(new AppConfig
+            {
+                Schedule = new ScheduleConfig { Cron = originalCron, Enabled = true }
+            });
+            var deadline = clock.GetUtcNow().AddSeconds(30);
+            var wait = ScheduledRunWaiter.WaitUntilDueAsync(deadline, async () =>
+            {
+                var schedule = (await service.GetConfigAsync()).Schedule;
+                return schedule.Enabled && schedule.Cron == originalCron;
+            }, clock, CancellationToken.None);
+            var timer = await clock.NextTimerAsync();
+            Assert.AreEqual(TimeSpan.FromSeconds(30), timer.DueTime);
+            await service.UpdateConfigAsync(config =>
+            {
+                config.Schedule.Enabled = enabled;
+                config.Schedule.Cron = updatedCron;
+            });
+            clock.Advance(timer.DueTime);
+            timer.Fire();
 
-        Assert.IsFalse(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.IsTrue(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+            var admitted = await service.TryAdmitScheduledRunAsync(deadline.UtcDateTime, () => true);
+            Assert.AreEqual(expectedAdmission, admitted);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [TestMethod]

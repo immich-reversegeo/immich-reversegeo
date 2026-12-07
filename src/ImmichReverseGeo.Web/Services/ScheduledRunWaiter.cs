@@ -9,24 +9,26 @@ public static class ScheduledRunWaiter
     private static readonly TimeSpan MaximumDelay = TimeSpan.FromDays(1);
     private static readonly TimeSpan ScheduleCheckInterval = TimeSpan.FromMinutes(1);
 
-    public static async Task<bool> WaitUntilCurrentAsync(
+    public static async Task<bool> WaitUntilDueAsync(
         DateTimeOffset scheduledUtc,
         Func<Task<bool>> isCurrent,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        do
+        while (true)
         {
             var nextCheck = timeProvider.GetUtcNow() + ScheduleCheckInterval;
             await WaitUntilAsync(nextCheck < scheduledUtc ? nextCheck : scheduledUtc, timeProvider, cancellationToken);
+            if (timeProvider.GetUtcNow() >= scheduledUtc)
+            {
+                return true; // Admission validates the deadline against the latest settings.
+            }
+
             if (!await isCurrent())
             {
-                return false;
+                return timeProvider.GetUtcNow() >= scheduledUtc;
             }
         }
-        while (timeProvider.GetUtcNow() < scheduledUtc);
-
-        return true;
     }
 
     public static async Task WaitUntilAsync(

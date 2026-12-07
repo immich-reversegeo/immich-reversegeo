@@ -82,7 +82,7 @@ public class AdministrativeAreaResolverService
         }
 
         if (config.UseGadmAdministrativeAreas && config.PreferGadmAdministrativeAreas
-            && (gadmResult?.City is null || gadmResult.State is null))
+            && RequiresOverture(preferGadm: true, gadmResult?.City, gadmResult?.State))
         {
             overtureResult ??= await ResolveOvertureAsync(lat, lon, alpha2, iso3, cityResolverProfile, config.LocationNames, progress, ct);
         }
@@ -106,6 +106,9 @@ public class AdministrativeAreaResolverService
             overtureResult,
             gadmResult);
     }
+
+    public static bool RequiresOverture(bool preferGadm, string? gadmCity, string? gadmState)
+        => !preferGadm || gadmCity is null || gadmState is null;
 
     private async Task<OvertureAdministrativeResult?> ResolveOvertureAsync(
         double lat,

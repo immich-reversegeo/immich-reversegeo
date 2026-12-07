@@ -706,7 +706,8 @@
                 : r.FinalState is not null
                     ? r.FinalStateSource
                     : r.FinalCountrySource;
-        if (r.OvertureDivisionDiagnostics.Error is not null)
+        if (r.OvertureDivisionDiagnostics.Error is not null
+            && AdministrativeAreaResolverService.RequiresOverture(r.GadmEnabled, r.GadmDivisionCity, r.GadmDivisionState))
         {
             r.FinalCity = null;
             r.FinalCitySource = null;

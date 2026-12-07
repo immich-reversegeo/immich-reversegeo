@@ -66,6 +66,18 @@ public class FrontendWorkflowTests
     }
 
     [TestMethod]
+    [DataRow(true, "GADM city", "GADM state", false)]
+    [DataRow(true, "GADM city", null, true)]
+    [DataRow(true, null, "GADM state", true)]
+    [DataRow(false, "GADM city", "GADM state", true)]
+    public void OvertureFailureBlocksOnlyResultsThatRequireOverture(
+        bool prefersGadm, string? gadmCity, string? gadmState, bool expectedRequiresOverture)
+    {
+        Assert.AreEqual(expectedRequiresOverture,
+            AdministrativeAreaResolverService.RequiresOverture(prefersGadm, gadmCity, gadmState));
+    }
+
+    [TestMethod]
     public void SettingsValidation_RejectsInvalidOrImpossibleSchedulesBeforeSaving()
     {
         var config = new AppConfig();

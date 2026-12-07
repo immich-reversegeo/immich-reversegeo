@@ -65,7 +65,7 @@ Use the Lookup page when you want to test a coordinate before running a full pro
 
 Click the screenshot to enlarge it. Lookup previews do not update Immich assets.
 
-If the required Overture country cache cannot be prepared or queried, Lookup reports **incomplete — would not write**, even when country coverage is known. Check **Lookup Trace**, restore network access or free disk space as needed, and retry. Processing also leaves the asset unchanged when the required lookup fails.
+If the required Overture country cache cannot be prepared or queried, Lookup reports **incomplete — would not write**, even when country coverage is known. Check **Lookup Trace**, restore network access or free disk space as needed, and retry. Processing also leaves the asset unchanged when the required lookup fails. If preferred GADM data supplies both city and state, those names can still be resolved without the Overture administrative cache.
 
 Nearby-place suggestions recognise Overture's current labels for religious sites, performance venues, and public offices. Routine shops, storage businesses, and clinics remain excluded. The filters preserve the original category labels and source attribution shown in Lookup. Use these suggestions to investigate a location; they do not replace the proposed city or state.
 

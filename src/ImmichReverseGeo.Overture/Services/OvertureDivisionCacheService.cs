@@ -168,7 +168,20 @@ public class OvertureDivisionCacheService
             ? (HasData(iso3) ? OvertureDivisionEnsureResult.CheckingForUpdates : OvertureDivisionEnsureResult.StartedDownload)
             : OvertureDivisionEnsureResult.AwaitedExistingDownload;
 
-        return (download.Work.Value, result);
+        var work = download.Work.Value;
+        return (download.Refresh ? AllowRetainedCacheAsync(iso3, work) : work, result);
+    }
+
+    private async Task AllowRetainedCacheAsync(string iso3, Task refresh)
+    {
+        try
+        {
+            await refresh;
+        }
+        catch (Exception) when (HasData(iso3))
+        {
+            // The Re-download action observes the original task and reports the failure.
+        }
     }
 
     private sealed record CachePreparation(bool Refresh, Lazy<Task> Work);
