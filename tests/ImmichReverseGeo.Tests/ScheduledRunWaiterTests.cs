@@ -8,6 +8,37 @@ namespace ImmichReverseGeo.Tests;
 public class ScheduledRunWaiterTests
 {
     [TestMethod]
+    public async Task ScheduleEdit_InvalidatesPendingDeadlineBeforeItCanRun()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
+        var stillCurrent = true;
+        var wait = ScheduledRunWaiter.WaitUntilCurrentAsync(
+            clock.GetUtcNow().AddHours(1), () => Task.FromResult(stillCurrent), clock, CancellationToken.None);
+        var timer = await clock.NextTimerAsync();
+        Assert.AreEqual(TimeSpan.FromMinutes(1), timer.DueTime);
+        stillCurrent = false;
+        clock.Advance(timer.DueTime);
+        timer.Fire();
+
+        Assert.IsFalse(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsFalse(clock.HasPendingTimer);
+    }
+
+    [TestMethod]
+    public async Task ScheduleChangedAtDeadline_DoesNotStartRun()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
+        var wait = ScheduledRunWaiter.WaitUntilCurrentAsync(
+            clock.GetUtcNow().AddSeconds(30), () => Task.FromResult(false), clock, CancellationToken.None);
+        var timer = await clock.NextTimerAsync();
+        Assert.AreEqual(TimeSpan.FromSeconds(30), timer.DueTime);
+        clock.Advance(timer.DueTime);
+        timer.Fire();
+
+        Assert.IsFalse(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [TestMethod]
     public async Task AnnualCron_WaitsUntilNextOccurrenceWithoutOversizedTimers()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));

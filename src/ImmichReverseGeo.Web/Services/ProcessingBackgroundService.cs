@@ -33,54 +33,85 @@ public class ProcessingBackgroundService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            AppConfig cfg;
-            try
-            {
-                cfg = await config.GetConfigAsync();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                logger.LogError(ex, "Settings could not be read; scheduled processing will retry in one minute");
-                state.AppendLog("Settings could not be read. Scheduled processing is paused; restore settings.json or check its permissions.");
-                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
-                continue;
-            }
-            if (!cfg.Schedule.Enabled)
+            var schedule = await ReadScheduleAsync();
+            if (schedule?.Enabled != true)
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
                 continue;
             }
 
-            var next = GetNextOccurrence(cfg.Schedule.Cron);
+            var next = GetNextOccurrence(schedule.Cron);
             if (next is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
                 continue;
             }
 
-            var delay = next.Value - DateTime.UtcNow;
-            if (delay > TimeSpan.Zero)
+            state.AppendLog($"Next run scheduled at {next.Value:u}");
+            var stillCurrent = await ScheduledRunWaiter.WaitUntilCurrentAsync(
+                next.Value,
+                async () =>
+                {
+                    var current = await ReadScheduleAsync();
+                    return current?.Enabled == true && current.Cron == schedule.Cron;
+                },
+                TimeProvider.System,
+                stoppingToken);
+            if (!stillCurrent)
             {
-                state.AppendLog($"Next run scheduled at {next.Value:u}");
-                await ScheduledRunWaiter.WaitUntilAsync(next.Value, TimeProvider.System, stoppingToken);
+                continue;
             }
 
-            if (!stoppingToken.IsCancellationRequested)
+            if (await TryAdmitScheduledRunAsync(schedule.Cron, stoppingToken))
             {
-                if (await _runLock.WaitAsync(0, stoppingToken))
-                {
-                    state.MarkPending();
-                    _runCts?.Dispose();
-                    _runCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                    try { await RunOnceAsync(_runCts.Token); }
-                    finally { _runLock.Release(); }
-                }
-                else
-                {
-                    state.AppendLog("Scheduled run skipped because processing or maintenance is already in progress.");
-                }
+                try { await RunOnceAsync(_runCts!.Token); }
+                finally { _runLock.Release(); }
             }
         }
+    }
+
+    private async Task<bool> TryAdmitScheduledRunAsync(string cron, CancellationToken stoppingToken)
+    {
+        try
+        {
+            return await config.TryAdmitScheduledRunAsync(cron, () =>
+            {
+                if (!_runLock.Wait(0, stoppingToken))
+                {
+                    state.AppendLog("Scheduled run skipped because processing or maintenance is already in progress.");
+                    return false;
+                }
+
+                _runCts?.Dispose();
+                _runCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                state.MarkPending();
+                return true;
+            }, stoppingToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ReportScheduleReadError(ex);
+            return false;
+        }
+    }
+
+    private async Task<ScheduleConfig?> ReadScheduleAsync()
+    {
+        try
+        {
+            return (await config.GetConfigAsync()).Schedule;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ReportScheduleReadError(ex);
+            return null;
+        }
+    }
+
+    private void ReportScheduleReadError(Exception error)
+    {
+        logger.LogError(error, "Settings could not be read; scheduled processing will retry in one minute");
+        state.AppendLog("Settings could not be read. Scheduled processing is paused; restore settings.json or check its permissions.");
     }
 
     /// <summary>Starts a background pass if processing and maintenance are idle.</summary>

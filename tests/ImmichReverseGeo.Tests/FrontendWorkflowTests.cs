@@ -69,6 +69,7 @@ public class FrontendWorkflowTests
     public void SettingsValidation_RejectsInvalidOrImpossibleSchedulesBeforeSaving()
     {
         var config = new AppConfig();
+        config.Schedule.Enabled = true;
         var now = new DateTime(2026, 10, 13, 12, 0, 0, DateTimeKind.Utc);
         config.Schedule.Cron = "invalid cron";
         Assert.IsNotNull(SettingsValidation.GetError(config, now));

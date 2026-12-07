@@ -87,10 +87,24 @@ public class OvertureCacheReleaseTests
         service.Seed("ARE", NewRelease);
         await service.EnsureDataAsync("ARE");
         service.Latest = "2026-10-21.0";
-        service.DeleteFile("ARE");
-        await service.EnsureDataAsync("ARE");
+        await service.RefreshDataAsync("ARE");
         Assert.AreEqual(2, service.Checks);
         Assert.AreEqual(service.Latest, service.StoredRelease("ARE"));
+    }
+
+    [TestMethod]
+    public async Task ManualDownload_FailureIsReportedAndWarmFileIsRetained()
+    {
+        using var service = new TestService { ExportFailure = "invalid" };
+        service.Seed("ARE", NewRelease);
+        var original = File.ReadAllBytes(service.CachePath("ARE"));
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.RefreshDataAsync("ARE"));
+
+        Assert.AreEqual(1, service.Exported.Count);
+        Assert.IsTrue(service.HasData("ARE"));
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(service.CachePath("ARE")));
+        Assert.AreEqual(0, Directory.GetFiles(Path.GetDirectoryName(service.CachePath("ARE"))!, "*.tmp").Length);
     }
 
     [TestMethod]

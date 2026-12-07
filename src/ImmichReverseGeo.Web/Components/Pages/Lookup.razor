@@ -451,7 +451,6 @@
     private bool _includeAirportInfrastructure = true;
     private bool _includeLivePlaces;
     private bool _preferGadmAdministrativeAreas;
-    private IReadOnlyList<string> _gadmCandidateCodes = [];
     private string? _lookupStatus;
     private string? _error;
     private LookupResult? _result;
@@ -567,18 +566,18 @@
         r.Trace.Add($"City resolver profile: {r.CityResolverSummary}");
 
         var ensureDivisionTask = EnsureDivisionCacheAsync(r);
-        _gadmCandidateCodes = r.Iso3 is not null
+        IReadOnlyList<string> gadmCandidateCodes = r.Iso3 is not null
             ? GadmCountryFallbackCatalog.ExpandCandidateCodes(r.Iso3)
             : [];
 
-        var ensureGadmTask = EnsureGadmCacheAsync(r, _gadmCandidateCodes);
+        var ensureGadmTask = EnsureGadmCacheAsync(r, gadmCandidateCodes);
         Task<OvertureInfrastructureLookupDiagnostics>? infrastructureTask = null;
-        if (_includeAirportInfrastructure)
+        if (r.AirportInfrastructureEnabled)
         {
             infrastructureTask = Overture.FindNearestInfrastructureWithDiagnosticsAsync(lat, lon, r.Iso3);
         }
         Task<OvertureLookupDiagnostics>? livePlacesTask = null;
-        if (_includeLivePlaces)
+        if (r.LivePlacesEnabled)
         {
             livePlacesTask = Overture.FindNearestPlaceWithDiagnosticsAsync(lat, lon, r.Alpha2);
         }
@@ -601,20 +600,20 @@
             : $"Overture division admin resolution: state={r.OvertureDivisionState ?? "—"}, city={r.OvertureDivisionCity ?? "—"}");
 
         await ensureGadmTask;
-        if (_preferGadmAdministrativeAreas && r.GadmDivisionCacheReady)
+        if (r.GadmEnabled && r.GadmDivisionCacheReady)
         {
-            await UpdateLookupStatusAsync($"Querying cached GADM administrative areas across {string.Join(", ", _gadmCandidateCodes)}...");
+            await UpdateLookupStatusAsync($"Querying cached GADM administrative areas across {string.Join(", ", gadmCandidateCodes)}...");
             r.GadmDivisionDiagnostics = await GadmDivisions.FindContainingDivisionAreasAsync(
-                lat, lon, _gadmCandidateCodes,
+                lat, lon, gadmCandidateCodes,
                 requireAdministrativeMatch: GadmCountryFallbackCatalog.UsesSharedCountryDataset(r.Iso3!));
             r.GadmDivision = r.GadmDivisionDiagnostics.BestMatch;
             r.GadmDivisionState = GadmDivisionsLogic.SelectStateName(r.GadmDivisionDiagnostics.Candidates);
             r.GadmDivisionCity = GadmDivisionsLogic.SelectCityName(r.GadmDivisionDiagnostics.Candidates);
             r.Trace.Add(r.GadmDivisionDiagnostics.Error is not null
                 ? $"GADM lookup failed: {r.GadmDivisionDiagnostics.Error}"
-                : $"GADM admin resolution: state={r.GadmDivisionState ?? "—"}, city={r.GadmDivisionCity ?? "—"} (candidates: {string.Join(", ", _gadmCandidateCodes)})");
+                : $"GADM admin resolution: state={r.GadmDivisionState ?? "—"}, city={r.GadmDivisionCity ?? "—"} (candidates: {string.Join(", ", gadmCandidateCodes)})");
         }
-        else if (_preferGadmAdministrativeAreas)
+        else if (r.GadmEnabled)
         {
             r.Trace.Add("GADM lookup skipped because the cache is unavailable.");
         }
@@ -655,18 +654,18 @@
             r.Trace.Add("Overture Places lookup skipped.");
         }
 
-        var adminState = _preferGadmAdministrativeAreas && r.GadmDivisionState is not null
+        var adminState = r.GadmEnabled && r.GadmDivisionState is not null
             ? r.GadmDivisionState
             : r.OvertureDivisionState;
-        var adminStateSource = _preferGadmAdministrativeAreas && r.GadmDivisionState is not null
+        var adminStateSource = r.GadmEnabled && r.GadmDivisionState is not null
             ? "Cached GADM divisions"
             : r.OvertureDivisionState is not null
                 ? "Cached Overture divisions"
                 : null;
-        var adminCity = _preferGadmAdministrativeAreas && r.GadmDivisionCity is not null
+        var adminCity = r.GadmEnabled && r.GadmDivisionCity is not null
             ? r.GadmDivisionCity
             : r.OvertureDivisionCity;
-        var adminCitySource = _preferGadmAdministrativeAreas && r.GadmDivisionCity is not null
+        var adminCitySource = r.GadmEnabled && r.GadmDivisionCity is not null
             ? "Cached GADM divisions"
             : r.OvertureDivisionCity is not null
                 ? "Cached Overture divisions"
@@ -707,12 +706,11 @@
                 : r.FinalState is not null
                     ? r.FinalStateSource
                     : r.FinalCountrySource;
-        if (!r.OvertureDivisionCacheReady)
+        if (r.OvertureDivisionDiagnostics.Error is not null)
         {
-            // Processing cannot write a location when mandatory cache preparation fails.
             r.FinalCity = null;
             r.FinalCitySource = null;
-            r.Trace.Add("No location would be written: the required Overture administrative cache could not be prepared.");
+            r.Trace.Add("Processing would leave the asset eligible for retry because the Overture administrative lookup failed.");
         }
         r.Trace.Add($"Final city decision: {r.FinalCity ?? "no result"}");
         await UpdateLookupStatusAsync("Lookup finished.");
@@ -746,7 +744,7 @@
 
     private async Task EnsureGadmCacheAsync(LookupResult r, IReadOnlyList<string> candidateCodes)
     {
-        if (!_preferGadmAdministrativeAreas || r.Iso3 is null)
+        if (!r.GadmEnabled || r.Iso3 is null)
         {
             return;
         }

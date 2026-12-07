@@ -10,7 +10,7 @@
 <PageTitle>Reset Immich Geo Data - Immich ReverseGeo</PageTitle>
 <h2>Reset Immich Geo Data</h2>
 <p class="section-intro"><a class="text-link" href="/data/location-preview">Preview location corrections</a> first, then reset only the assets you want to reprocess.</p>
-<p>Reset clears city, state, and country names. GPS coordinates and other Immich metadata are kept. Take an Immich database backup before confirming a reset.</p>
+<p>Reset clears city, state, and country names on active assets with GPS coordinates. GPS coordinates and other Immich metadata are kept. Take an Immich database backup before confirming a reset.</p>
 @if (State.IsRunning)
 {
     <p class="alert alert-info" role="status">Wait for processing to finish, or cancel it from the Dashboard, before resetting location names.</p>
@@ -107,7 +107,7 @@
     <section class="settings-card">
         <details class="settings-disclosure">
             <summary>Advanced: Reset All Location Names</summary>
-            <p>Clear names from every Immich metadata row with stored location names, including deleted assets, and clear the entire skip list. Use a targeted reset when possible.</p>
+            <p>Clear names from all active assets with GPS coordinates and clear the entire skip list. Use a targeted reset when possible.</p>
             <button class="btn btn-danger" @onclick="ReviewAllAsync">Review Full Reset</button>
         </details>
     </section>

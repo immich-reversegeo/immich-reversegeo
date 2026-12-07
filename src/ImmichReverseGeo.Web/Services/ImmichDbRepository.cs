@@ -81,7 +81,7 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
     public async Task<bool> WriteUnprocessedLocationAsync(AssetRecord asset, GeoResult geo, CancellationToken ct = default)
     {
         const string sql = """
-            UPDATE asset_exif e SET city=@city,state=@state,country=@country
+            UPDATE asset_exif e SET city=@city,state=COALESCE(e.state,@state),country=@country
             FROM asset a WHERE e."assetId"=a.id AND a.id=@id AND a."deletedAt" IS NULL
                 AND e.city IS NULL AND e.country IS NULL
                 AND e.latitude=@latitude AND e.longitude=@longitude
@@ -162,19 +162,22 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
     }
 
     /// <summary>
-    /// Clears city/state/country from all asset_exif rows that have location data.
+    /// Clears city/state/country on all active assets with GPS coordinates.
     /// Used to reset Immich location data so processing can start from scratch.
     /// </summary>
     public async Task<long> ClearAllLocationDataAsync(CancellationToken ct = default)
     {
         const string sql = """
-            UPDATE asset_exif
+            UPDATE asset_exif e
             SET city    = NULL,
                 state   = NULL,
                 country = NULL
-            WHERE city IS NOT NULL
-               OR state IS NOT NULL
-               OR country IS NOT NULL
+            FROM asset a
+            WHERE e."assetId" = a.id
+              AND a."deletedAt" IS NULL
+              AND e.latitude IS NOT NULL
+              AND e.longitude IS NOT NULL
+              AND (e.city IS NOT NULL OR e.state IS NOT NULL OR e.country IS NOT NULL)
             """;
 
         await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -192,15 +195,18 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
         }
 
         const string sql = """
-            UPDATE asset_exif
+            UPDATE asset_exif e
             SET city    = NULL,
                 state   = NULL,
                 country = NULL
-            WHERE "assetId" = ANY(@assetIds)
-              AND (city IS NOT NULL
-                   OR state IS NOT NULL
-                   OR country IS NOT NULL)
-            RETURNING "assetId"
+            FROM asset a
+            WHERE e."assetId" = a.id
+              AND a."deletedAt" IS NULL
+              AND e.latitude IS NOT NULL
+              AND e.longitude IS NOT NULL
+              AND e."assetId" = ANY(@assetIds)
+              AND (e.city IS NOT NULL OR e.state IS NOT NULL OR e.country IS NOT NULL)
+            RETURNING e."assetId"
             """;
 
         await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -220,15 +226,21 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
         return clearedIds;
     }
 
-    /// <summary>Count using the same scope as reset writes, including deleted rows for a full reset.</summary>
+    /// <summary>Counts active assets with GPS and location names within the requested reset scope.</summary>
     public async Task<long> GetResetCountAsync(
         IReadOnlyCollection<Guid>? assetIds = null, LocationResetScope? scope = null,
         string? value = null, CancellationToken ct = default)
     {
         var predicate = assetIds is not null ? "e.\"assetId\" = ANY(@assetIds)"
-            : scope is not null ? $"e.{GetLocationColumn(scope.Value)} = @value AND EXISTS (SELECT 1 FROM asset a WHERE a.id = e.\"assetId\" AND a.\"deletedAt\" IS NULL)"
+            : scope is not null ? $"e.{GetLocationColumn(scope.Value)} = @value"
             : "TRUE";
-        var sql = $"SELECT count(*) FROM asset_exif e WHERE ({predicate}) AND (e.city IS NOT NULL OR e.state IS NOT NULL OR e.country IS NOT NULL)";
+        var sql = $"""
+            SELECT count(*) FROM asset_exif e
+            INNER JOIN asset a ON a.id = e."assetId"
+            WHERE a."deletedAt" IS NULL
+              AND e.latitude IS NOT NULL AND e.longitude IS NOT NULL
+              AND ({predicate}) AND (e.city IS NOT NULL OR e.state IS NOT NULL OR e.country IS NOT NULL)
+            """;
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand(sql, conn);
         if (assetIds is not null)
@@ -261,6 +273,8 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
             FROM asset a
             WHERE e."assetId" = a.id
               AND a."deletedAt" IS NULL
+              AND e.latitude IS NOT NULL
+              AND e.longitude IS NOT NULL
               AND e.{column} = @value
               AND (e.city IS NOT NULL
                    OR e.state IS NOT NULL
@@ -293,6 +307,8 @@ public class ImmichDbRepository(NpgsqlDataSource dataSource, ILogger<ImmichDbRep
             FROM asset_exif e
             INNER JOIN asset a ON a.id = e."assetId"
             WHERE a."deletedAt" IS NULL
+              AND e.latitude IS NOT NULL
+              AND e.longitude IS NOT NULL
               AND e.{column} IS NOT NULL
             GROUP BY e.{column}
             ORDER BY COUNT(*) DESC, e.{column}

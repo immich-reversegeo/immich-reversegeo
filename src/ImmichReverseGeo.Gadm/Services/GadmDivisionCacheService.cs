@@ -121,18 +121,21 @@ public class GadmDivisionCacheService
     }
 
     public (Task Task, GadmDivisionEnsureResult Result) GetOrStartDownload(string iso3, CancellationToken ct = default)
+        => GetOrStartDownload(iso3, refresh: false, ct);
+
+    private (Task Task, GadmDivisionEnsureResult Result) GetOrStartDownload(string iso3, bool refresh, CancellationToken ct)
     {
-        if (HasData(iso3))
+        if (!refresh && HasData(iso3))
         {
             return (Task.CompletedTask, GadmDivisionEnsureResult.AlreadyReady);
         }
 
-        if (_buildRetries.GetDeferredFailure(iso3, UtcNow) is { } deferred)
+        if (!refresh && _buildRetries.GetDeferredFailure(iso3, UtcNow) is { } deferred)
         {
             return (deferred, GadmDivisionEnsureResult.RetryDeferred);
         }
 
-        var candidate = new Lazy<Task>(() => PrepareDataAsync(iso3, ct), LazyThreadSafetyMode.ExecutionAndPublication);
+        var candidate = new Lazy<Task>(() => PrepareDataAsync(iso3, refresh, ct), LazyThreadSafetyMode.ExecutionAndPublication);
         var lazyDownload = _inflightDownloads.GetOrAdd(iso3, candidate);
         var startedNew = ReferenceEquals(candidate, lazyDownload);
         var result = startedNew
@@ -150,23 +153,26 @@ public class GadmDivisionCacheService
         return result;
     }
 
-    private async Task PrepareDataAsync(string iso3, CancellationToken ct)
+    public Task RefreshDataAsync(string iso3, CancellationToken ct = default)
+        => GetOrStartDownload(iso3, refresh: true, ct).Task.WaitAsync(ct);
+
+    private async Task PrepareDataAsync(string iso3, bool refresh, CancellationToken ct)
     {
-        var deferred = _buildRetries.GetDeferredFailure(iso3, UtcNow);
+        var deferred = refresh ? null : _buildRetries.GetDeferredFailure(iso3, UtcNow);
         try
         {
             if (deferred is not null)
             {
                 await deferred;
             }
-            await DownloadDataInternalAsync(iso3, ct);
+            await DownloadDataInternalAsync(iso3, refresh, ct);
             _buildRetries.Clear(iso3);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (deferred is null)
+        catch (Exception ex) when (!refresh && deferred is null)
         {
             _buildRetries.RecordFailure(iso3, UtcNow, ex);
             throw;
@@ -177,10 +183,11 @@ public class GadmDivisionCacheService
         }
     }
 
-    private async Task DownloadDataInternalAsync(string iso3, CancellationToken ct)
+    private async Task DownloadDataInternalAsync(string iso3, bool refresh, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var dbPath = GetDbPath(iso3);
-        if (HasData(iso3))
+        if (!refresh && HasData(iso3))
         {
             return;
         }
@@ -224,6 +231,7 @@ public class GadmDivisionCacheService
                     $"GADM division download for {iso3} produced an invalid SQLite file at {tmpDbPath}");
             }
 
+            ct.ThrowIfCancellationRequested();
             SqliteConnection.ClearAllPools();
             File.Move(tmpDbPath, dbPath, overwrite: true);
             _readyCaches.TryRemove(iso3, out _);

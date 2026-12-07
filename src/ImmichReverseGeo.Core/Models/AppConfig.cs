@@ -13,7 +13,7 @@ public class AppConfig
 public class ScheduleConfig
 {
     public string Cron { get; set; } = "0 * * * *";
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; }
 }
 
 public class ProcessingConfig
