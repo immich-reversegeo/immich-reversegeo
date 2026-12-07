@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using ImmichReverseGeo.Core.Models;
 
 namespace ImmichReverseGeo.Web.Services;
 
@@ -9,10 +10,22 @@ public static class ScheduledRunWaiter
     private static readonly TimeSpan MaximumDelay = TimeSpan.FromDays(1);
     private static readonly TimeSpan ScheduleCheckInterval = TimeSpan.FromMinutes(1);
 
-    /// <summary>Returns the UTC time to replan from, or null when the deadline is due.</summary>
-    public static async Task<DateTime?> WaitForReplanAsync(
+    public static DateTime? NextDeadline(string? cron, DateTime utcNow, DateTime? observedDeadlineUtc)
+    {
+        if (observedDeadlineUtc is { } deadline && deadline <= utcNow
+            && SettingsValidation.NextRun(cron, deadline, inclusive: true) == deadline)
+        {
+            return deadline;
+        }
+
+        return SettingsValidation.NextRun(cron, utcNow);
+    }
+
+    /// <summary>Waits for the deadline or calculates the next occurrence of a changed schedule as observed during a poll.</summary>
+    public static async Task<(bool Replan, DateTime? ObservedDeadlineUtc)> WaitForReplanAsync(
         DateTimeOffset scheduledUtc,
-        Func<Task<bool>> isCurrent,
+        string scheduledCron,
+        Func<Task<ScheduleConfig?>> readSchedule,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
@@ -22,13 +35,20 @@ public static class ScheduledRunWaiter
             await WaitUntilAsync(nextCheck < scheduledUtc ? nextCheck : scheduledUtc, timeProvider, cancellationToken);
             if (timeProvider.GetUtcNow() >= scheduledUtc)
             {
-                return null; // Admission validates the deadline against the latest settings.
+                return (false, null); // Admission validates the deadline against the latest settings.
             }
 
-            if (!await isCurrent())
+            var current = await readSchedule();
+            if (current?.Enabled != true || current.Cron != scheduledCron)
             {
                 var observedAt = timeProvider.GetUtcNow();
-                return observedAt < scheduledUtc ? observedAt.UtcDateTime : null;
+                if (observedAt >= scheduledUtc)
+                {
+                    return (false, null);
+                }
+
+                var next = current?.Enabled == true ? SettingsValidation.NextRun(current.Cron, observedAt.UtcDateTime) : null;
+                return (true, next);
             }
         }
     }

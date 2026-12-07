@@ -30,19 +30,19 @@ public class ProcessingBackgroundService(
         logger.LogInformation("ProcessingBackgroundService: skipped-assets db ready in {Elapsed}ms", sw.ElapsedMilliseconds);
         state.AppendLog("Service started. Waiting for next scheduled run.");
 
-        DateTime? replanFromUtc = null;
+        DateTime? observedDeadlineUtc = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             var schedule = await ReadScheduleAsync();
-            var nextRunSearchStart = replanFromUtc ?? DateTime.UtcNow;
-            replanFromUtc = null;
+            var previouslyObservedUtc = observedDeadlineUtc;
+            observedDeadlineUtc = null;
             if (schedule?.Enabled != true)
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
                 continue;
             }
 
-            var next = SettingsValidation.NextRun(schedule.Cron, nextRunSearchStart);
+            var next = ScheduledRunWaiter.NextDeadline(schedule.Cron, DateTime.UtcNow, previouslyObservedUtc);
             if (next is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
@@ -50,17 +50,11 @@ public class ProcessingBackgroundService(
             }
 
             state.AppendLog($"Next run scheduled at {next.Value:u}");
-            replanFromUtc = await ScheduledRunWaiter.WaitForReplanAsync(
-                next.Value,
-                async () =>
-                {
-                    var current = await ReadScheduleAsync();
-                    return current?.Enabled == true && current.Cron == schedule.Cron;
-                },
-                TimeProvider.System,
-                stoppingToken);
-            if (replanFromUtc is not null)
+            var result = await ScheduledRunWaiter.WaitForReplanAsync(
+                next.Value, schedule.Cron, ReadScheduleAsync, TimeProvider.System, stoppingToken);
+            if (result.Replan)
             {
+                observedDeadlineUtc = result.ObservedDeadlineUtc;
                 continue;
             }
 

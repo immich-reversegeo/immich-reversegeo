@@ -13,16 +13,19 @@ public class ScheduledRunWaiterTests
     public async Task ScheduleEdit_InvalidatesPendingDeadlineBeforeItCanRun()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
-        var stillCurrent = true;
+        var schedule = new ScheduleConfig { Cron = "0 * * * *", Enabled = true };
         var wait = ScheduledRunWaiter.WaitForReplanAsync(
-            clock.GetUtcNow().AddHours(1), () => Task.FromResult(stillCurrent), clock, CancellationToken.None);
+            clock.GetUtcNow().AddHours(1), schedule.Cron,
+            () => Task.FromResult<ScheduleConfig?>(schedule), clock, CancellationToken.None);
         var timer = await clock.NextTimerAsync();
         Assert.AreEqual(TimeSpan.FromMinutes(1), timer.DueTime);
-        stillCurrent = false;
+        schedule.Enabled = false;
         clock.Advance(timer.DueTime);
         timer.Fire();
 
-        Assert.AreEqual(clock.GetUtcNow().UtcDateTime, await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        var replan = await wait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(replan.Replan);
+        Assert.IsNull(replan.ObservedDeadlineUtc);
         Assert.IsFalse(clock.HasPendingTimer);
     }
 
@@ -44,11 +47,8 @@ public class ScheduledRunWaiterTests
                 Schedule = new ScheduleConfig { Cron = originalCron, Enabled = true }
             });
             var deadline = clock.GetUtcNow().AddSeconds(30);
-            var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, async () =>
-            {
-                var schedule = (await service.GetConfigAsync()).Schedule;
-                return schedule.Enabled && schedule.Cron == originalCron;
-            }, clock, CancellationToken.None);
+            var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, originalCron,
+                async () => (await service.GetConfigAsync()).Schedule, clock, CancellationToken.None);
             var timer = await clock.NextTimerAsync();
             Assert.AreEqual(TimeSpan.FromSeconds(30), timer.DueTime);
             await service.UpdateConfigAsync(config =>
@@ -59,7 +59,7 @@ public class ScheduledRunWaiterTests
             clock.Advance(timer.DueTime);
             timer.Fire();
 
-            Assert.IsNull(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.IsFalse((await wait.WaitAsync(TimeSpan.FromSeconds(5))).Replan);
             var admitted = await service.TryAdmitScheduledRunAsync(deadline.UtcDateTime, () => true);
             Assert.AreEqual(expectedAdmission, admitted);
         }
@@ -76,21 +76,63 @@ public class ScheduledRunWaiterTests
         const string originalCron = "0 2 * * *";
         const string updatedCron = "0 2 * * 1";
         var deadline = SettingsValidation.NextRun(originalCron, clock.GetUtcNow().UtcDateTime)!.Value;
-        var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, () => Task.FromResult(false), clock, CancellationToken.None);
+        var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, originalCron,
+            () => Task.FromResult<ScheduleConfig?>(new() { Cron = updatedCron, Enabled = true }),
+            clock, CancellationToken.None);
         var poll = await clock.NextTimerAsync();
         clock.Advance(poll.DueTime);
         poll.Fire();
-        var replanFromUtc = await wait.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.AreEqual(clock.GetUtcNow().UtcDateTime, replanFromUtc);
-        Assert.IsTrue(replanFromUtc < deadline);
+        var replan = await wait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(replan.Replan);
+        Assert.AreEqual(deadline, replan.ObservedDeadlineUtc);
 
         clock.Advance(TimeSpan.FromSeconds(11)); // The next settings read crosses the deadline.
         Assert.IsTrue(clock.GetUtcNow().UtcDateTime > deadline);
-        var replanned = SettingsValidation.NextRun(updatedCron, replanFromUtc ?? clock.GetUtcNow().UtcDateTime);
+        var replanned = ScheduledRunWaiter.NextDeadline(updatedCron, clock.GetUtcNow().UtcDateTime, replan.ObservedDeadlineUtc);
         Assert.AreEqual(deadline, replanned);
-        Assert.IsNull(await ScheduledRunWaiter.WaitForReplanAsync(
-            replanned!.Value, () => throw new AssertFailedException("No poll is needed for an already due deadline."),
-            clock, CancellationToken.None));
+        var due = await ScheduledRunWaiter.WaitForReplanAsync(
+            replanned!.Value, updatedCron,
+            () => throw new AssertFailedException("No poll is needed for an already due deadline."),
+            clock, CancellationToken.None);
+        Assert.IsFalse(due.Replan);
+    }
+
+    [TestMethod]
+    [DataRow("0 3 * * *")]
+    [DataRow("0 2 * * *")]
+    public async Task PollReplan_SecondSaveCannotScheduleAnElapsedDeadline(string originalCron)
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 5, 1, 58, 50, TimeSpan.Zero));
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var service = new ConfigService(NullLogger<ConfigService>.Instance, root.FullName);
+            await service.SaveConfigAsync(new AppConfig
+            {
+                Schedule = new ScheduleConfig { Cron = originalCron, Enabled = true }
+            });
+            var deadline = SettingsValidation.NextRun(originalCron, clock.GetUtcNow().UtcDateTime)!.Value;
+            var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, originalCron,
+                async () => (await service.GetConfigAsync()).Schedule, clock, CancellationToken.None);
+            var poll = await clock.NextTimerAsync();
+            await service.UpdateConfigAsync(config => config.Schedule.Cron = "0 4 * * *");
+            clock.Advance(poll.DueTime);
+            poll.Fire();
+            var replan = await wait.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(replan.Replan);
+            Assert.AreEqual(new DateTime(2026, 1, 5, 4, 0, 0, DateTimeKind.Utc), replan.ObservedDeadlineUtc);
+
+            clock.Advance(TimeSpan.FromSeconds(11));
+            await service.UpdateConfigAsync(config => config.Schedule.Cron = "0 2 * * *");
+            var latest = (await service.GetConfigAsync()).Schedule;
+            var replanned = ScheduledRunWaiter.NextDeadline(latest.Cron, clock.GetUtcNow().UtcDateTime, replan.ObservedDeadlineUtc);
+
+            Assert.AreEqual(new DateTime(2026, 1, 6, 2, 0, 0, DateTimeKind.Utc), replanned);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     [TestMethod]
