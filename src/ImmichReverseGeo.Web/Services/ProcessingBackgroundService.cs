@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Cronos;
 using ImmichReverseGeo.Core.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -31,56 +30,84 @@ public class ProcessingBackgroundService(
         logger.LogInformation("ProcessingBackgroundService: skipped-assets db ready in {Elapsed}ms", sw.ElapsedMilliseconds);
         state.AppendLog("Service started. Waiting for next scheduled run.");
 
+        DateTime? observedDeadlineUtc = null;
         while (!stoppingToken.IsCancellationRequested)
         {
-            AppConfig cfg;
-            try
-            {
-                cfg = await config.GetConfigAsync();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-            {
-                logger.LogError(ex, "Settings could not be read; scheduled processing will retry in one minute");
-                state.AppendLog("Settings could not be read. Scheduled processing is paused; restore settings.json or check its permissions.");
-                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
-                continue;
-            }
-            if (!cfg.Schedule.Enabled)
+            var schedule = await ReadScheduleAsync();
+            var previouslyObservedUtc = observedDeadlineUtc;
+            observedDeadlineUtc = null;
+            if (schedule?.Enabled != true)
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
                 continue;
             }
 
-            var next = GetNextOccurrence(cfg.Schedule.Cron);
+            var next = ScheduledRunWaiter.NextDeadline(schedule.Cron, DateTime.UtcNow, previouslyObservedUtc);
             if (next is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
                 continue;
             }
 
-            var delay = next.Value - DateTime.UtcNow;
-            if (delay > TimeSpan.Zero)
+            state.AppendLog($"Next run scheduled at {next.Value:u}");
+            var result = await ScheduledRunWaiter.WaitForReplanAsync(
+                next.Value, schedule.Cron, ReadScheduleAsync, TimeProvider.System, stoppingToken);
+            if (result.Replan)
             {
-                state.AppendLog($"Next run scheduled at {next.Value:u}");
-                await ScheduledRunWaiter.WaitUntilAsync(next.Value, TimeProvider.System, stoppingToken);
+                observedDeadlineUtc = result.ObservedDeadlineUtc;
+                continue;
             }
 
-            if (!stoppingToken.IsCancellationRequested)
+            if (await TryAdmitScheduledRunAsync(next.Value, stoppingToken))
             {
-                if (await _runLock.WaitAsync(0, stoppingToken))
-                {
-                    state.MarkPending();
-                    _runCts?.Dispose();
-                    _runCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                    try { await RunOnceAsync(_runCts.Token); }
-                    finally { _runLock.Release(); }
-                }
-                else
-                {
-                    state.AppendLog("Scheduled run skipped because processing or maintenance is already in progress.");
-                }
+                try { await RunOnceAsync(_runCts!.Token); }
+                finally { _runLock.Release(); }
             }
         }
+    }
+
+    private async Task<bool> TryAdmitScheduledRunAsync(DateTime dueUtc, CancellationToken stoppingToken)
+    {
+        try
+        {
+            return await config.TryAdmitScheduledRunAsync(dueUtc, () =>
+            {
+                if (!_runLock.Wait(0, stoppingToken))
+                {
+                    state.AppendLog("Scheduled run skipped because processing or maintenance is already in progress.");
+                    return false;
+                }
+
+                _runCts?.Dispose();
+                _runCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                state.MarkPending();
+                return true;
+            }, stoppingToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ReportScheduleReadError(ex);
+            return false;
+        }
+    }
+
+    private async Task<ScheduleConfig?> ReadScheduleAsync()
+    {
+        try
+        {
+            return (await config.GetConfigAsync()).Schedule;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ReportScheduleReadError(ex);
+            return null;
+        }
+    }
+
+    private void ReportScheduleReadError(Exception error)
+    {
+        logger.LogError(error, "Settings could not be read; scheduled processing will retry in one minute");
+        state.AppendLog("Settings could not be read. Scheduled processing is paused; restore settings.json or check its permissions.");
     }
 
     /// <summary>Starts a background pass if processing and maintenance are idle.</summary>
@@ -306,16 +333,6 @@ public class ProcessingBackgroundService(
             state.IncrementError($"Asset {asset.Id} [{step}]: {ex.Message}");
             return true;
         }
-    }
-
-    private static DateTime? GetNextOccurrence(string cron)
-    {
-        try
-        {
-            var expr = CronExpression.Parse(cron, CronFormat.Standard);
-            return expr.GetNextOccurrence(DateTime.UtcNow, TimeZoneInfo.Utc);
-        }
-        catch { return null; }
     }
 
     private sealed class ProcessingResolutionProgress(ProcessingState state) : IAdministrativeAreaResolutionProgress

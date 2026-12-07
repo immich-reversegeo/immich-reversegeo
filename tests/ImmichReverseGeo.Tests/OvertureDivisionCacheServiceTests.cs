@@ -8,6 +8,29 @@ namespace ImmichReverseGeo.Tests;
 public class OvertureDivisionCacheServiceTests
 {
     [TestMethod]
+    public async Task AdministrativeQueryFailure_IsNotAConfirmedNoMatch()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var dir = root.CreateSubdirectory("overture-divisions");
+            await File.WriteAllTextAsync(Path.Combine(dir.FullName, "CHE.db"), "unreadable cache");
+            var places = new OverturePlacesService(NullLogger<OverturePlacesService>.Instance, root.FullName, root.FullName);
+            using var divisions = new OvertureDivisionsService(NullLogger<OvertureDivisionsService>.Instance,
+                places, root.FullName, root.FullName, _ => "CHE");
+
+            var diagnostics = await divisions.FindContainingDivisionAreasAsync(47.37, 8.54, "CH", "CHE");
+            Assert.IsNotNull(diagnostics.Error);
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => divisions.ResolveAdministrativeGeoAsync(47.37, 8.54, "CH", "CHE"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void GetStatus_WithValidDb_ReturnsRowCountAndRelease()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

@@ -87,10 +87,65 @@ public class OvertureCacheReleaseTests
         service.Seed("ARE", NewRelease);
         await service.EnsureDataAsync("ARE");
         service.Latest = "2026-10-21.0";
-        service.DeleteFile("ARE");
-        await service.EnsureDataAsync("ARE");
+        await service.RefreshDataAsync("ARE");
         Assert.AreEqual(2, service.Checks);
         Assert.AreEqual(service.Latest, service.StoredRelease("ARE"));
+    }
+
+    [TestMethod]
+    public async Task ManualDownload_FailureIsReportedAndWarmFileIsRetained()
+    {
+        using var service = new TestService { ExportFailure = "invalid" };
+        service.Seed("ARE", NewRelease);
+        var original = File.ReadAllBytes(service.CachePath("ARE"));
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.RefreshDataAsync("ARE"));
+
+        Assert.AreEqual(1, service.Exported.Count);
+        Assert.IsTrue(service.HasData("ARE"));
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(service.CachePath("ARE")));
+        Assert.AreEqual(0, Directory.GetFiles(Path.GetDirectoryName(service.CachePath("ARE"))!, "*.tmp").Length);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ManualDownloadFailure_OnlyOrdinaryCallersWithValidRetainedCacheCanProceed(bool validRetainedCache)
+    {
+        using var releaseExport = new ManualResetEventSlim();
+        var exportStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var service = new TestService
+        {
+            ExportFailure = "invalid",
+            BeforeExport = () =>
+            {
+                exportStarted.SetResult();
+                Assert.IsTrue(releaseExport.Wait(TimeSpan.FromSeconds(10)));
+            }
+        };
+        service.Seed("ARE", OldRelease, validRetainedCache ? OvertureDivisionCacheService.CacheFormatVersion : "0");
+        var refresh = service.RefreshDataAsync("ARE");
+        try
+        {
+            await exportStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var (ordinary, result) = service.GetOrStartDownload("ARE");
+            Assert.AreEqual(OvertureDivisionEnsureResult.AwaitedExistingDownload, result);
+            releaseExport.Set();
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => refresh);
+            if (validRetainedCache)
+            {
+                await ordinary;
+                Assert.AreEqual(OldRelease, service.StoredRelease("ARE"));
+            }
+            else
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ordinary);
+            }
+        }
+        finally
+        {
+            releaseExport.Set();
+        }
     }
 
     [TestMethod]
@@ -169,6 +224,7 @@ public class OvertureCacheReleaseTests
         public string Latest = NewRelease;
         public bool CatalogFails;
         public string? ExportFailure;
+        public Action? BeforeExport;
         public int Checks;
         public ConcurrentBag<string> Exported = [];
         protected override DateTimeOffset UtcNow => Now;
@@ -203,6 +259,7 @@ public class OvertureCacheReleaseTests
 
         protected override long ExportOvertureDivisions(string tmpPath, string alpha2, string iso3, string release, CancellationToken ct)
         {
+            BeforeExport?.Invoke();
             Exported.Add(release);
             if (ExportFailure == "invalid")
             {

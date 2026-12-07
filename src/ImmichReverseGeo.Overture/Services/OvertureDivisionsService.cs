@@ -560,7 +560,12 @@ public class OvertureDivisionsService : IDisposable
         LocationNameOptions? locationNames = null)
     {
         var diagnostics = await FindContainingDivisionAreasAsync(lat, lon, alpha2, iso3, ct, locationNames);
-        if (diagnostics.Error is not null || diagnostics.Candidates.Count == 0)
+        if (diagnostics.Error is not null)
+        {
+            throw new InvalidOperationException($"Overture administrative lookup failed: {diagnostics.Error}");
+        }
+
+        if (diagnostics.Candidates.Count == 0)
         {
             return null;
         }

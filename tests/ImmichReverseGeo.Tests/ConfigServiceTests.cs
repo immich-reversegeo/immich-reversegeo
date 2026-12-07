@@ -43,6 +43,7 @@ public class ConfigServiceTests
         var svc = new ConfigService(NullLogger<ConfigService>.Instance, configDir: _tempDir);
         var cfg = await svc.GetConfigAsync();
         Assert.AreEqual("0 * * * *", cfg.Schedule.Cron);
+        Assert.IsFalse(cfg.Schedule.Enabled);
         Assert.AreEqual(50, cfg.Processing.BatchSize);
         Assert.IsFalse(cfg.Processing.LowMemoryMode);
         Assert.IsTrue(cfg.Processing.UseAirportInfrastructure);
@@ -163,6 +164,82 @@ public class ConfigServiceTests
             await saves;
         }
         Assert.AreEqual(40, (await reader.GetConfigAsync()).Processing.BatchSize);
+    }
+
+    [TestMethod]
+    [DataRow(false, "0 * * * *")]
+    [DataRow(true, "15 * * * *")]
+    public async Task ScheduleAdmission_AfterConcurrentSaveRejectsTheOldDeadline(bool enabled, string cron)
+    {
+        var service = new ConfigService(NullLogger<ConfigService>.Instance, _tempDir);
+        const string oldCron = "0 * * * *";
+        var deadline = new DateTime(2026, 1, 5, 2, 0, 0, DateTimeKind.Utc);
+        await service.SaveConfigAsync(new AppConfig { Schedule = new ScheduleConfig { Enabled = true, Cron = oldCron } });
+        Task<bool>? admission = null;
+        await service.UpdateConfigAsync(latest =>
+        {
+            admission = service.TryAdmitScheduledRunAsync(deadline, () =>
+            {
+                Assert.Fail("An outdated schedule must not admit a run.");
+                return true;
+            });
+            latest.Schedule.Enabled = enabled;
+            latest.Schedule.Cron = cron;
+        });
+
+        Assert.IsNotNull(admission);
+        Assert.IsFalse(await admission);
+    }
+
+    [TestMethod]
+    public async Task ScheduleAdmission_HoldsSettingsLockUntilRunIsPending()
+    {
+        var service = new ConfigService(NullLogger<ConfigService>.Instance, _tempDir);
+        const string cron = "0 * * * *";
+        var deadline = new DateTime(2026, 1, 5, 2, 0, 0, DateTimeKind.Utc);
+        await service.SaveConfigAsync(new AppConfig { Schedule = new ScheduleConfig { Enabled = true, Cron = cron } });
+        var pending = false;
+        Task? save = null;
+
+        var admitted = await service.TryAdmitScheduledRunAsync(deadline, () =>
+        {
+            save = service.UpdateConfigAsync(latest =>
+            {
+                Assert.IsTrue(pending, "The queued save must not enter until run admission finishes.");
+                latest.Schedule.Enabled = false;
+            });
+            pending = true;
+            return true;
+        });
+
+        Assert.IsTrue(admitted);
+        Assert.IsNotNull(save);
+        await save;
+        Assert.IsFalse((await service.GetConfigAsync()).Schedule.Enabled);
+    }
+
+    [TestMethod]
+    public async Task ConditionalUpdate_LeavesFileUnchangedWhenScheduleIsStale()
+    {
+        var service = new ConfigService(NullLogger<ConfigService>.Instance, _tempDir);
+        var openTab = new AppConfig { Schedule = new ScheduleConfig { Enabled = true } };
+        await service.SaveConfigAsync(openTab);
+        await service.UpdateConfigAsync(latest => latest.Schedule.Enabled = false);
+        var settings = Path.Combine(_tempDir, "settings.json");
+        var before = await File.ReadAllBytesAsync(settings);
+
+        var saved = await service.TryUpdateConfigAsync(latest =>
+        {
+            if (latest.Schedule.Enabled != openTab.Schedule.Enabled)
+            {
+                return false;
+            }
+            latest.Processing.BatchSize = 79;
+            return true;
+        });
+
+        Assert.IsFalse(saved);
+        CollectionAssert.AreEqual(before, await File.ReadAllBytesAsync(settings));
     }
 
     [TestMethod]

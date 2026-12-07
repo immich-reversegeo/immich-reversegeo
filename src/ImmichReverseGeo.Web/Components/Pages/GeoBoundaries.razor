@@ -166,14 +166,13 @@
 
     private Task RedownloadCache(CacheRow row) => RunMaintenanceAsync(async () =>
     {
-        DeleteFile(row.Source, row.Iso3);
         if (row.Source == CacheSource.Overture)
         {
-            await OvertureCache.EnsureDataAsync(row.Iso3);
+            await OvertureCache.RefreshDataAsync(row.Iso3);
         }
         else
         {
-            await GadmCache.EnsureDataAsync(row.Iso3);
+            await GadmCache.RefreshDataAsync(row.Iso3);
         }
     }, $"Re-downloading {row.SourceLabel} cache for {CountryName(row.Iso3)}…", $"Re-downloaded {row.SourceLabel} cache for {CountryName(row.Iso3)}.");
 
@@ -230,7 +229,7 @@
         }
         catch (Exception)
         {
-            _error = "Cache maintenance failed. Some files may already have been deleted; a failed re-download can leave its cache unavailable. Check disk space, permissions, and network access, then retry. Immich metadata is unchanged.";
+            _error = "Cache maintenance failed. Re-download keeps the previous cache if the replacement fails. Check disk space, permissions, and network access, then retry.";
         }
         finally
         {

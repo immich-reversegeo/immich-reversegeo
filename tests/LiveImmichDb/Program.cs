@@ -128,7 +128,7 @@ internal static class Program
             await ExecuteAsync(connection, "UPDATE asset_exif SET latitude=47.3769, longitude=8.5417, city=NULL, state=NULL, country=NULL WHERE \"assetId\"=@id", ("id", ids[index]));
         }
         await ExecuteAsync(connection, "UPDATE asset_exif SET city='Existing', state='Zurich', country='Switzerland' WHERE \"assetId\"=@id", ("id", ids[4]));
-        await ExecuteAsync(connection, "UPDATE asset_exif SET latitude=NULL, longitude=NULL WHERE \"assetId\"=@id", ("id", ids[5]));
+        await ExecuteAsync(connection, "UPDATE asset_exif SET latitude=NULL, longitude=NULL, city='Manual city', state='Manual state', country='Manual country' WHERE \"assetId\"=@id", ("id", ids[5]));
         await ExecuteAsync(connection, "UPDATE asset SET \"deletedAt\"=@deleted WHERE id=@id", ("id", ids[6]), ("deleted", DateTime.UtcNow));
         await ExecuteAsync(connection, "UPDATE asset_exif SET city='Ghost', state='Ghost', country='Ghost' WHERE \"assetId\"=@id", ("id", ids[6]));
         await ExecuteAsync(connection, "DELETE FROM asset_exif WHERE \"assetId\"=@id", ("id", ids[7]));
@@ -206,7 +206,8 @@ internal static class Program
         Check(await ExifSnapshotAsync(ids[0]) == untouched, "apply and undo preserve unrelated metadata throughout");
 
 
-        var cleared = await repository.ClearLocationDataForAssetsAsync([ids[0], ids[0], Guid.NewGuid()]);
+        Check(await repository.GetResetCountAsync([ids[0], ids[5], ids[6]]) == 1, "ID reset review excludes missing GPS and deleted assets");
+        var cleared = await repository.ClearLocationDataForAssetsAsync([ids[0], ids[0], ids[5], ids[6], Guid.NewGuid()]);
         Check(cleared.Count == 1 && cleared[0] == ids[0] && await LocationAsync(ids[4]) == "Existing|Zurich|Switzerland", "ID reset deduplicates IDs and preserves other assets");
         Check(await ExifSnapshotAsync(ids[0]) == untouched, "ID reset preserves unrelated metadata");
         Check((await repository.ClearLocationDataForAssetsAsync([])).Count == 0, "empty ID reset is harmless");
@@ -228,9 +229,10 @@ internal static class Program
             Check(matches.Count == 1 && matches[0] == ids[0] && await LocationAsync(ids[0]) == "||", $"{scope} reset clears all three location fields");
             Check(await LocationAsync(ids[6]) == "Scope city|Scope state|Scope country", $"{scope} reset leaves deleted assets unchanged");
         }
-        var beforeClear = await ScalarAsync<long>(connection, "SELECT COUNT(*) FROM asset_exif WHERE city IS NOT NULL OR state IS NOT NULL OR country IS NOT NULL");
-        Check(await repository.ClearAllLocationDataAsync() == beforeClear, "global reset row count matches the isolated library");
-        Check(await ScalarAsync<long>(connection, "SELECT COUNT(*) FROM asset_exif WHERE city IS NOT NULL OR state IS NOT NULL OR country IS NOT NULL") == 0, "global reset clears active and deleted location data");
+        Check(await repository.GetResetCountAsync() == 1, "global reset review only counts active GPS assets");
+        Check(await repository.ClearAllLocationDataAsync() == 1, "global reset clears only active GPS assets with location names");
+        Check(await LocationAsync(ids[5]) == "Manual city|Manual state|Manual country", "resets preserve names where GPS is missing");
+        Check(await LocationAsync(ids[6]) == "Scope city|Scope state|Scope country", "resets preserve names on deleted assets");
         Check(await ExifSnapshotAsync(ids[0]) == untouched, "global reset preserves unrelated metadata");
         Check(await repository.GetUnprocessedCountAsync() == 5, "reset makes previously located GPS assets eligible");
 

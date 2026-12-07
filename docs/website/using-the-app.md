@@ -16,7 +16,7 @@ Navigation groups library corrections, country caches, and advanced settings. On
 
 Use `Run Now` on the Dashboard to start a manual processing pass immediately.
 
-Runs process active assets with GPS coordinates only when **both city and country are missing**. Existing names are kept, even if they are incorrect. Assets on the skip list are excluded until you clear that list under Data. The unprocessed count includes eligible assets that may still be on the skip list.
+Runs process active assets with GPS coordinates only when **both city and country are missing**. Existing names are kept, including any existing state on a row with no city or country. Assets on the skip list are excluded until you clear that list under Data. The unprocessed count includes eligible assets that may still be on the skip list.
 
 To correct existing names, open [Location Management](#location-management), scan and review the proposed names, then apply only the differences you select. You can still reset selected assets and reprocess them if you prefer.
 
@@ -65,7 +65,7 @@ Use the Lookup page when you want to test a coordinate before running a full pro
 
 Click the screenshot to enlarge it. Lookup previews do not update Immich assets.
 
-If the required Overture country cache cannot be prepared, Lookup reports **incomplete — would not write**, even when country coverage is known. Check **Lookup Trace**, restore network access or free disk space as needed, and retry. Processing also leaves the asset unchanged when this cache preparation fails.
+If the required Overture country cache cannot be prepared or queried, Lookup reports **incomplete — would not write**, even when country coverage is known. Check **Lookup Trace**, restore network access or free disk space as needed, and retry. Processing also leaves the asset unchanged when the required lookup fails. If preferred GADM data supplies both city and state, those names can still be resolved without the Overture administrative cache.
 
 Nearby-place suggestions recognise Overture's current labels for religious sites, performance venues, and public offices. Routine shops, storage businesses, and clinics remain excluded. The filters preserve the original category labels and source attribution shown in Lookup. Use these suggestions to investigate a location; they do not replace the proposed city or state.
 
@@ -202,7 +202,7 @@ The Data area contains maintenance tools that change downloaded caches or Immich
 |---|---|
 | `Location Management` | Scan and review names, apply selected differences, and inspect or undo changes. |
 | `Clear Skip List` | Removes permanently skipped assets so they can be retried on the next run. |
-| `Reset All Location Names` | Under Advanced, confirms clearing names from every metadata row with stored names, including deleted assets, and clears the skip list. |
+| `Reset All Location Names` | Under Advanced, confirms clearing names from active assets with GPS coordinates and clears the skip list. |
 | `Reset Selected Assets` | Reviews a scan selection or pasted GUIDs, then confirms clearing their names and removing them from the skip list. |
 | `Reset by Existing Location` | Reviews an explicitly selected city, state, or country and confirms clearing all three fields for matching active assets. |
 | `Delete Overture cache` | Removes one downloaded Overture country cache file. |
@@ -214,9 +214,9 @@ The Data area contains maintenance tools that change downloaded caches or Immich
 
 The Reset Immich Geo Data page only clears reverse geo values in `asset_exif`. It does not touch any other Immich metadata.
 
-Reset review rechecks the affected count before writing. If it changes, review the updated count and confirm again. Processing, apply/undo, resets, and cache writes cannot overlap; wait for active work to finish before starting another operation. Reset reports partial completion if names were cleared but skip-list cleanup failed.
+Resets clear names on active assets with GPS coordinates. Reset review rechecks the affected count before writing. If it changes, review the updated count and confirm again. Processing, apply/undo, resets, and cache writes cannot overlap; wait for active work to finish before starting another operation. Reset reports partial completion if names were cleared but skip-list cleanup failed.
 
-Country Caches supports country names and codes. Country names and download times wrap within their columns; on narrow screens, scroll the table horizontally to reach the action buttons. Deleting a cache does not change Immich metadata; it downloads again when needed. Bulk deletion is under **Cache Maintenance** and requires confirmation. A failed re-download can leave a cache unavailable; check network access, disk space, and permissions before retrying.
+Country Caches supports country names and codes. Country names and download times wrap within their columns; on narrow screens, scroll the table horizontally to reach the action buttons. Deleting a cache does not change Immich metadata; it downloads again when needed. Bulk deletion is under **Cache Maintenance** and requires confirmation. Re-download keeps the previous cache until a fresh download has been validated. If a replacement fails, check network access, disk space, and permissions before retrying.
 
 ![Country Caches showing a downloaded country and its maintenance actions](assets/screenshots/country-caches.png){ .doc-screenshot .on-glb }
 

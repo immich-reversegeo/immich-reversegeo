@@ -312,6 +312,7 @@ else
     private string? _connectionError;
     private bool? _connResult;
     private ScheduleEditorState _schedule = new();
+    private (string Cron, bool Enabled) _loadedSchedule;
     private DateTime? NextRun => SettingsValidation.NextRun(BuildSaveConfig().Schedule.Cron, DateTime.UtcNow);
     private string? ValidationError => (_cfg.Schedule.Enabled ? SettingsValidation.GetScheduleEditorError(_schedule) : null)
         ?? SettingsValidation.GetError(BuildSaveConfig(), DateTime.UtcNow);
@@ -329,6 +330,7 @@ else
             _dbPort = db.Port;
             _dbName = db.Database;
             _dbUser = db.Username;
+            _loadedSchedule = (_cfg.Schedule.Cron, _cfg.Schedule.Enabled);
             _schedule = ScheduleEditorState.FromCron(_cfg.Schedule.Cron);
             if (SettingsValidation.NextRun(_cfg.Schedule.Cron, DateTime.UtcNow) is null)
             {
@@ -378,13 +380,26 @@ else
 
         try
         {
-            await Config.UpdateConfigAsync(latest =>
+            var saved = await Config.TryUpdateConfigAsync(latest =>
             {
+                if ((latest.Schedule.Cron, latest.Schedule.Enabled) != _loadedSchedule)
+                {
+                    return false;
+                }
+
                 var cityResolver = latest.Processing.CityResolver;
                 latest.Schedule = snapshot.Schedule;
                 latest.Processing = snapshot.Processing;
                 latest.Processing.CityResolver = cityResolver;
+                return true;
             });
+            if (!saved)
+            {
+                _saveState.FailSave("The schedule changed while this page was open. Reload Settings and reapply your edits.");
+                return;
+            }
+
+            _loadedSchedule = (snapshot.Schedule.Cron, snapshot.Schedule.Enabled);
             _saveState.CompleteSave();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

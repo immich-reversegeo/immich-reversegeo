@@ -31,7 +31,7 @@ public class OvertureDivisionCacheService
     private readonly Func<string, string?> _iso3ToAlpha2;
     private readonly MemoryResourcePolicy _memoryPolicy;
     private readonly CacheBuildRetryPolicy _buildRetries = new();
-    private readonly ConcurrentDictionary<string, Lazy<Task>> _inflightDownloads = new();
+    private readonly ConcurrentDictionary<string, CachePreparation> _inflightDownloads = new();
     private sealed record ReadyCache(string Release, CacheFileStamp Stamp);
     private readonly ConcurrentDictionary<string, ReadyCache> _readyCaches = new();
     private readonly ConcurrentDictionary<string, CacheDownloadProgress> _downloadProgress = new();
@@ -160,15 +160,59 @@ public class OvertureDivisionCacheService
             return (deferred, OvertureDivisionEnsureResult.RetryDeferred);
         }
 
-        var candidate = new Lazy<Task>(() => PrepareDataAsync(iso3, ct), LazyThreadSafetyMode.ExecutionAndPublication);
-        var lazyDownload = _inflightDownloads.GetOrAdd(iso3, candidate);
-        var startedNew = ReferenceEquals(candidate, lazyDownload);
+        var candidate = CreatePreparation(iso3, refresh: false, ct);
+        var download = _inflightDownloads.GetOrAdd(iso3, candidate);
+        var startedNew = ReferenceEquals(candidate, download);
 
         var result = startedNew
             ? (HasData(iso3) ? OvertureDivisionEnsureResult.CheckingForUpdates : OvertureDivisionEnsureResult.StartedDownload)
             : OvertureDivisionEnsureResult.AwaitedExistingDownload;
 
-        return (lazyDownload.Value, result);
+        var work = download.Work.Value;
+        return (download.Refresh ? AllowRetainedCacheAsync(iso3, work) : work, result);
+    }
+
+    private async Task AllowRetainedCacheAsync(string iso3, Task refresh)
+    {
+        try
+        {
+            await refresh;
+        }
+        catch (Exception) when (HasData(iso3))
+        {
+            // The Re-download action observes the original task and reports the failure.
+        }
+    }
+
+    private sealed record CachePreparation(bool Refresh, Lazy<Task> Work);
+
+    private CachePreparation CreatePreparation(string iso3, bool refresh, CancellationToken ct)
+        => new(refresh, new Lazy<Task>(() => PrepareDataAsync(iso3, refresh, ct), LazyThreadSafetyMode.ExecutionAndPublication));
+
+    public async Task RefreshDataAsync(string iso3, CancellationToken ct = default)
+    {
+        var candidate = CreatePreparation(iso3, refresh: true, ct);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var download = _inflightDownloads.GetOrAdd(iso3, candidate);
+            if (download.Refresh)
+            {
+                await download.Work.Value.WaitAsync(ct);
+                return;
+            }
+
+            // An automatic check may reuse the current file without building anything.
+            // Wait for that work to leave the shared entry before forcing a rebuild.
+            try
+            {
+                await download.Work.Value.WaitAsync(ct);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // A manual retry is allowed immediately after an automatic failure.
+            }
+        }
     }
 
     public async Task<OvertureDivisionEnsureResult> EnsureDataAsync(string iso3, CancellationToken ct = default)
@@ -270,13 +314,13 @@ public class OvertureDivisionCacheService
             : await runRelease.Value.WaitAsync(ct);
     }
 
-    private async Task<string?> CheckLatestReleaseAsync(CancellationToken ct)
+    private async Task<string?> CheckLatestReleaseAsync(CancellationToken ct, bool refresh = false)
     {
         await _releaseCheckLock.WaitAsync(ct);
         try
         {
             var status = Volatile.Read(ref _releaseStatus);
-            if (UtcNow < status.NextCheck)
+            if (!refresh && UtcNow < status.NextCheck)
             {
                 return status.Release;
             }
@@ -289,7 +333,7 @@ public class OvertureDivisionCacheService
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!refresh)
             {
                 status = status with { NextCheck = UtcNow + RefreshRetryDelay };
                 _logger.LogWarning(ex, "Unable to check the latest Overture release; retaining compatible caches and retrying in one hour");
@@ -303,17 +347,17 @@ public class OvertureDivisionCacheService
         }
     }
 
-    private async Task PrepareDataAsync(string iso3, CancellationToken ct)
+    private async Task PrepareDataAsync(string iso3, bool refresh, CancellationToken ct)
     {
-        var deferred = _buildRetries.GetDeferredFailure(iso3, UtcNow);
+        var deferred = refresh ? null : _buildRetries.GetDeferredFailure(iso3, UtcNow);
         try
         {
             if (deferred is not null)
             {
                 await deferred;
             }
-            var release = await GetTargetReleaseAsync(ct);
-            if (HasData(iso3) && IsReleaseReady(iso3, release))
+            var release = refresh ? await CheckLatestReleaseAsync(ct, refresh: true) : await GetTargetReleaseAsync(ct);
+            if (!refresh && HasData(iso3) && IsReleaseReady(iso3, release))
             {
                 return;
             }
@@ -331,7 +375,7 @@ public class OvertureDivisionCacheService
             {
                 throw;
             }
-            catch (Exception ex) when (HasData(iso3))
+            catch (Exception ex) when (!refresh && HasData(iso3))
             {
                 _refreshRetries[iso3] = UtcNow + RefreshRetryDelay;
                 _logger.LogWarning(ex, "Refresh to Overture {Release} failed for {ISO3}; using the previous compatible cache and retrying in one hour", release, iso3);
@@ -341,7 +385,7 @@ public class OvertureDivisionCacheService
         {
             throw;
         }
-        catch (Exception ex) when (deferred is null)
+        catch (Exception ex) when (!refresh && deferred is null)
         {
             _buildRetries.RecordFailure(iso3, UtcNow, ex);
             throw;

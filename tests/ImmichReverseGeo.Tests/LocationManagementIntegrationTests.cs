@@ -68,10 +68,12 @@ public class LocationManagementIntegrationTests
             }, expected.Existing, result.Revision)).Applied);
             var undone = await repository.TryReplaceLocationAsync(applied, expected.Existing, result.Revision);
             Assert.IsTrue(undone.Applied);
-            await using var makeUnprocessed = source.CreateCommand("UPDATE asset_exif SET city=NULL,country=NULL,state=NULL");
+            await using var makeUnprocessed = source.CreateCommand("UPDATE asset_exif SET city=NULL,country=NULL,state='Manually edited state'");
             await makeUnprocessed.ExecuteNonQueryAsync();
             Assert.IsFalse(await repository.WriteUnprocessedLocationAsync(new(id, 49, 2.1, DateTime.UtcNow), proposed));
             Assert.IsTrue(await repository.WriteUnprocessedLocationAsync(new(id, 48.1, 2.1, DateTime.UtcNow), proposed));
+            await using var storedState = source.CreateCommand("SELECT state FROM asset_exif");
+            Assert.AreEqual("Manually edited state", (string?)await storedState.ExecuteScalarAsync());
             // Reset to the reviewed original for the remaining revision-guard checks.
             await using var restoreOriginal = source.CreateCommand("UPDATE asset_exif SET city='Old',country=NULL,state=NULL");
             await restoreOriginal.ExecuteNonQueryAsync();

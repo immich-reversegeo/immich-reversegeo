@@ -22,11 +22,16 @@ public static class SettingsValidation
         return null;
     }
 
-    public static DateTime? NextRun(string cron, DateTime utcNow)
+    public static DateTime? NextRun(string? cron, DateTime utcNow, bool inclusive = false)
     {
+        if (string.IsNullOrWhiteSpace(cron))
+        {
+            return null;
+        }
+
         try
         {
-            return CronExpression.Parse(cron, CronFormat.Standard).GetNextOccurrence(utcNow, TimeZoneInfo.Utc);
+            return CronExpression.Parse(cron, CronFormat.Standard).GetNextOccurrence(utcNow, TimeZoneInfo.Utc, inclusive);
         }
         catch (CronFormatException)
         {

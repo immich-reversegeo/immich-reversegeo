@@ -33,6 +33,7 @@ public class SettingsSaveStateTests
     {
         var config = new AppConfig();
         var state = new SettingsSaveState();
+        config.Schedule.Enabled = true;
         state.Load(config);
         config.Schedule.Enabled = false;
         state.BeginSave(config);

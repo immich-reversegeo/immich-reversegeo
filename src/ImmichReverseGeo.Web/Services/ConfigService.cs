@@ -50,15 +50,44 @@ public class ConfigService(ILogger<ConfigService> logger, string? configDir = nu
     }
 
     // Merge only the edited section against the latest settings under the same lock.
-    public async Task UpdateConfigAsync(Action<AppConfig> update)
+    public Task UpdateConfigAsync(Action<AppConfig> update) => TryUpdateConfigAsync(config =>
+    {
+        update(config);
+        return true;
+    });
+
+    public async Task<bool> TryUpdateConfigAsync(Func<AppConfig, bool> update)
     {
         await _fileLock.WaitAsync();
         try
         {
             var config = await ReadConfigAsync();
-            update(config);
+            if (!update(config))
+            {
+                return false;
+            }
             await WriteConfigAsync(JsonSerializer.SerializeToUtf8Bytes(config, _json));
             ApplyMemoryPolicy(config);
+            return true;
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    /// <summary>Checks and admits a scheduled run in the same critical section used by Settings saves.</summary>
+    public async Task<bool> TryAdmitScheduledRunAsync(
+        DateTime dueUtc, Func<bool> tryAdmit, CancellationToken ct = default)
+    {
+        await _fileLock.WaitAsync(ct);
+        try
+        {
+            var schedule = (await ReadConfigAsync()).Schedule;
+            ct.ThrowIfCancellationRequested();
+            return schedule.Enabled
+                && SettingsValidation.NextRun(schedule.Cron, dueUtc, inclusive: true) == dueUtc
+                && tryAdmit();
         }
         finally
         {
