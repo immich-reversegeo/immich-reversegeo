@@ -9,7 +9,8 @@ public static class ScheduledRunWaiter
     private static readonly TimeSpan MaximumDelay = TimeSpan.FromDays(1);
     private static readonly TimeSpan ScheduleCheckInterval = TimeSpan.FromMinutes(1);
 
-    public static async Task<bool> WaitUntilDueAsync(
+    /// <summary>Returns the UTC time to replan from, or null when the deadline is due.</summary>
+    public static async Task<DateTime?> WaitForReplanAsync(
         DateTimeOffset scheduledUtc,
         Func<Task<bool>> isCurrent,
         TimeProvider timeProvider,
@@ -21,12 +22,13 @@ public static class ScheduledRunWaiter
             await WaitUntilAsync(nextCheck < scheduledUtc ? nextCheck : scheduledUtc, timeProvider, cancellationToken);
             if (timeProvider.GetUtcNow() >= scheduledUtc)
             {
-                return true; // Admission validates the deadline against the latest settings.
+                return null; // Admission validates the deadline against the latest settings.
             }
 
             if (!await isCurrent())
             {
-                return timeProvider.GetUtcNow() >= scheduledUtc;
+                var observedAt = timeProvider.GetUtcNow();
+                return observedAt < scheduledUtc ? observedAt.UtcDateTime : null;
             }
         }
     }

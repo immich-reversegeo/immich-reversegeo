@@ -30,16 +30,19 @@ public class ProcessingBackgroundService(
         logger.LogInformation("ProcessingBackgroundService: skipped-assets db ready in {Elapsed}ms", sw.ElapsedMilliseconds);
         state.AppendLog("Service started. Waiting for next scheduled run.");
 
+        DateTime? replanFromUtc = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             var schedule = await ReadScheduleAsync();
+            var nextRunSearchStart = replanFromUtc ?? DateTime.UtcNow;
+            replanFromUtc = null;
             if (schedule?.Enabled != true)
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
                 continue;
             }
 
-            var next = SettingsValidation.NextRun(schedule.Cron, DateTime.UtcNow);
+            var next = SettingsValidation.NextRun(schedule.Cron, nextRunSearchStart);
             if (next is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(5), stoppingToken);
@@ -47,7 +50,7 @@ public class ProcessingBackgroundService(
             }
 
             state.AppendLog($"Next run scheduled at {next.Value:u}");
-            var deadlineReached = await ScheduledRunWaiter.WaitUntilDueAsync(
+            replanFromUtc = await ScheduledRunWaiter.WaitForReplanAsync(
                 next.Value,
                 async () =>
                 {
@@ -56,7 +59,7 @@ public class ProcessingBackgroundService(
                 },
                 TimeProvider.System,
                 stoppingToken);
-            if (!deadlineReached)
+            if (replanFromUtc is not null)
             {
                 continue;
             }

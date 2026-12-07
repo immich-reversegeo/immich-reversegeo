@@ -14,7 +14,7 @@ public class ScheduledRunWaiterTests
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero));
         var stillCurrent = true;
-        var wait = ScheduledRunWaiter.WaitUntilDueAsync(
+        var wait = ScheduledRunWaiter.WaitForReplanAsync(
             clock.GetUtcNow().AddHours(1), () => Task.FromResult(stillCurrent), clock, CancellationToken.None);
         var timer = await clock.NextTimerAsync();
         Assert.AreEqual(TimeSpan.FromMinutes(1), timer.DueTime);
@@ -22,7 +22,7 @@ public class ScheduledRunWaiterTests
         clock.Advance(timer.DueTime);
         timer.Fire();
 
-        Assert.IsFalse(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.AreEqual(clock.GetUtcNow().UtcDateTime, await wait.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.IsFalse(clock.HasPendingTimer);
     }
 
@@ -44,7 +44,7 @@ public class ScheduledRunWaiterTests
                 Schedule = new ScheduleConfig { Cron = originalCron, Enabled = true }
             });
             var deadline = clock.GetUtcNow().AddSeconds(30);
-            var wait = ScheduledRunWaiter.WaitUntilDueAsync(deadline, async () =>
+            var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, async () =>
             {
                 var schedule = (await service.GetConfigAsync()).Schedule;
                 return schedule.Enabled && schedule.Cron == originalCron;
@@ -59,7 +59,7 @@ public class ScheduledRunWaiterTests
             clock.Advance(timer.DueTime);
             timer.Fire();
 
-            Assert.IsTrue(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.IsNull(await wait.WaitAsync(TimeSpan.FromSeconds(5)));
             var admitted = await service.TryAdmitScheduledRunAsync(deadline.UtcDateTime, () => true);
             Assert.AreEqual(expectedAdmission, admitted);
         }
@@ -67,6 +67,30 @@ public class ScheduledRunWaiterTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    [TestMethod]
+    public async Task PollReplan_CrossingSharedMondayDeadlineStillSelectsIt()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 1, 5, 1, 58, 50, TimeSpan.Zero));
+        const string originalCron = "0 2 * * *";
+        const string updatedCron = "0 2 * * 1";
+        var deadline = SettingsValidation.NextRun(originalCron, clock.GetUtcNow().UtcDateTime)!.Value;
+        var wait = ScheduledRunWaiter.WaitForReplanAsync(deadline, () => Task.FromResult(false), clock, CancellationToken.None);
+        var poll = await clock.NextTimerAsync();
+        clock.Advance(poll.DueTime);
+        poll.Fire();
+        var replanFromUtc = await wait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(clock.GetUtcNow().UtcDateTime, replanFromUtc);
+        Assert.IsTrue(replanFromUtc < deadline);
+
+        clock.Advance(TimeSpan.FromSeconds(11)); // The next settings read crosses the deadline.
+        Assert.IsTrue(clock.GetUtcNow().UtcDateTime > deadline);
+        var replanned = SettingsValidation.NextRun(updatedCron, replanFromUtc ?? clock.GetUtcNow().UtcDateTime);
+        Assert.AreEqual(deadline, replanned);
+        Assert.IsNull(await ScheduledRunWaiter.WaitForReplanAsync(
+            replanned!.Value, () => throw new AssertFailedException("No poll is needed for an already due deadline."),
+            clock, CancellationToken.None));
     }
 
     [TestMethod]
